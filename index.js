@@ -18,6 +18,7 @@ const app = express();
 const allowedOrigins = [
   'http://localhost:1001',
   'http://127.0.0.1:1001',
+  'https://softyy.globalcosmeticslines.com',
   process.env.FRONTEND_URL,
   process.env.CLIENT_URL,
 ].filter(Boolean);
