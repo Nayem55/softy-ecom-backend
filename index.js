@@ -802,6 +802,28 @@ app.post('/api/admin/categories', adminAuth, async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
+app.put('/api/admin/categories/reorder', adminAuth, async (req, res) => {
+  try {
+    const { ids } = req.body || {};
+    if (!Array.isArray(ids) || !ids.length || ids.some(id => typeof id !== 'string' || !ObjectId.isValid(id))) {
+      return res.status(400).json({ error: 'Provide category IDs in display order' });
+    }
+    const categories = getDB().collection('categories');
+    const current = await categories.find({}, { projection: { _id: 1 } }).toArray();
+    const uniqueIds = new Set(ids.map(id => id.toLowerCase()));
+    if (uniqueIds.size !== ids.length || current.length !== ids.length || current.some(({ _id }) => !uniqueIds.has(_id.toString()))) {
+      return res.status(409).json({ error: 'The category list changed. Reload and try again.' });
+    }
+    await categories.bulkWrite(ids.map((id, index) => ({
+      updateOne: {
+        filter: { _id: ObjectId.createFromHexString(id) },
+        update: { $set: { order: index + 1 } },
+      },
+    })));
+    res.json({ success: true });
+  } catch (err) { res.status(500).json({ error: err.message }); }
+});
+
 app.put('/api/admin/categories/:id', adminAuth, async (req, res) => {
   try {
     const db = getDB();
