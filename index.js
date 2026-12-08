@@ -476,23 +476,22 @@ app.get('/api/products/:id/reviews', async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-async function submitProductReview(req, res) {
-  const authorization = req.get('authorization') || '';
-  const token = authorization.match(/^Bearer (\S+)$/i)?.[1];
-  if (!token) return res.status(401).json({ error: 'Sign in to write a review.' });
-
-  let customer;
+function getReviewCustomerId(req) {
+  const token = req.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
+  if (!token) return null;
   try {
-    customer = jwt.verify(token, process.env.JWT_SECRET);
+    const customer = jwt.verify(token, process.env.JWT_SECRET);
+    return customer.role === 'user' && ObjectId.isValid(customer.id)
+      ? ObjectId.createFromHexString(customer.id)
+      : null;
   } catch {
-    return res.status(401).json({ error: 'Your session has expired. Please sign in again.' });
+    return null;
   }
-  if (customer.role !== 'user' || !ObjectId.isValid(customer.id)) {
-    return res.status(401).json({ error: 'Sign in with a customer account to write a review.' });
-  }
+}
 
+async function submitProductReview(req, res) {
   try {
-    const { product: bodyProduct, rating, comment = '' } = req.body || {};
+    const { product: bodyProduct, rating, comment = '', displayName = '' } = req.body || {};
     const productId = req.params.id ?? bodyProduct;
     if (typeof productId !== 'string' || !productId.trim()) {
       return res.status(400).json({ error: 'Product required.' });
@@ -501,14 +500,18 @@ async function submitProductReview(req, res) {
     if (!Number.isInteger(score) || score < 1 || score > 5) {
       return res.status(400).json({ error: 'Choose a rating from 1 to 5 stars.' });
     }
-    if (typeof comment !== 'string') {
-      return res.status(400).json({ error: 'Enter the review comment as text.' });
+    if (typeof comment !== 'string' || comment.trim().length > 2000) {
+      return res.status(400).json({ error: 'Enter a review of up to 2,000 characters.' });
+    }
+    if (typeof displayName !== 'string' || displayName.trim().length > 80) {
+      return res.status(400).json({ error: 'Enter a display name of up to 80 characters.' });
     }
 
     const db = getDB();
-    const user = await db.collection('users').findOne({ _id: ObjectId.createFromHexString(customer.id) }, { projection: { _id: 1 } });
-    if (!user) {
-      return res.status(401).json({ error: 'Sign in with an active customer account to write a review.' });
+    const customerId = getReviewCustomerId(req);
+    const user = customerId && await db.collection('users').findOne({ _id: customerId }, { projection: { _id: 1 } });
+    if (!user && !comment.trim()) {
+      return res.status(400).json({ error: 'Please write a review.' });
     }
     const productFilter = ObjectId.isValid(productId)
       ? { _id: ObjectId.createFromHexString(productId) }
@@ -518,9 +521,10 @@ async function submitProductReview(req, res) {
 
     const review = {
       product: product._id.toString(),
-      user: user._id.toString(),
+      user: user?._id.toString() ?? null,
       rating: score,
       comment: comment.trim(),
+      displayName: displayName.trim(),
       isApproved: false,
       createdAt: new Date(),
     };
