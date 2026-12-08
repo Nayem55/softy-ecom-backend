@@ -7,12 +7,11 @@ const { ObjectId } = require('mongodb');
 const { connectDB, getDB } = require('./config/db');
 const { adminAuth, generateToken } = require('./middleware/auth');
 const { sendOrderConfirmation } = require('./utils/email');
-const cloudinary = require('cloudinary').v2;
 const multer = require('multer');
 const crypto = require('crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const sharp = require('sharp');
+const { MAX_UPLOAD_BYTES, encodeImage, mediaUrl, storeMedia, serveMedia } = require('./media');
 
 const app = express();
 const allowedOrigins = [
@@ -45,27 +44,15 @@ const localUploadDir = path.join(__dirname, 'public', 'uploads');
 fs.mkdirSync(localUploadDir, { recursive: true });
 app.use('/uploads', express.static(localUploadDir, { maxAge: '7d', fallthrough: false }));
 
-cloudinary.config({
-  cloud_name: process.env.CLOUDINARY_CLOUD_NAME || 'demo',
-  api_key: process.env.CLOUDINARY_API_KEY || 'demo',
-  api_secret: process.env.CLOUDINARY_API_SECRET || 'demo',
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_UPLOAD_BYTES + 1, fields: 8 } });
+const parseUpload = middleware => (req, res, next) => middleware(req, res, err => {
+  if (!err) return next();
+  const oversized = err.code === 'LIMIT_FILE_SIZE';
+  const message = oversized ? 'Maximum upload size is 1 MB per image.' : err.message;
+  res.status(oversized ? 413 : 400).json({ error: message, message });
 });
-
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
-const singleUpload = (req, res, next) => {
-  upload.single('file')(req, res, (err) => {
-    if (!err) return next();
-    const message = err.code === 'LIMIT_FILE_SIZE' ? 'File is too large. Maximum upload size is 5 MB.' : err.message;
-    return res.status(400).json({ error: message, message });
-  });
-};
-const multipleUpload = (req, res, next) => {
-  upload.array('files', 10)(req, res, (err) => {
-    if (!err) return next();
-    const message = err.code === 'LIMIT_FILE_SIZE' ? 'One or more files are too large. Maximum upload size is 5 MB each.' : err.message;
-    return res.status(400).json({ error: message, message });
-  });
-};
+const singleUpload = parseUpload(upload.single('file'));
+const multipleUpload = parseUpload(upload.array('files', 10));
 
 const slugify = (t) => t.toString().toLowerCase().replace(/\s+/g,'-').replace(/[^\w\-]+/g,'').replace(/\-\-+/g,'-').replace(/^-+/,'').replace(/-+$/,'');
 const genOrderId = () => 'SOFTY-' + Date.now().toString(36).toUpperCase() + Math.random().toString(36).substring(2,6).toUpperCase();
@@ -211,50 +198,21 @@ const calculateDeliveryCharge = (subtotal, district, settings = {}) => {
     ? Number(shipping.insideDhakaCharge || 0)
     : Number(shipping.outsideDhakaCharge || 0);
 };
-const hasCloudinaryConfig = ({ cloudName, apiKey, apiSecret }) =>
-  cloudName && apiKey && apiSecret && cloudName !== 'demo' && apiKey !== 'demo' && apiSecret !== 'demo';
-const optimizeCloudinaryImage = async (file, { isBanner = false } = {}) => {
-  if (!file?.mimetype?.startsWith('image/')) throw new Error('Upload a valid image file.');
-  if (isBanner) return sharp(file.buffer, { animated: false }).rotate()
-    .resize({ width: 2000, height: 2000, fit: 'inside', withoutEnlargement: true })
-    .webp({ quality: 82, effort: 6, smartSubsample: true }).toBuffer();
-  const levels = [[1000, 76], [900, 66], [800, 60], [700, 55], [600, 50], [480, 45]];
-  let output;
-  for (const [size, quality] of levels) {
-    output = await sharp(file.buffer, { animated: false }).rotate()
-      .resize({ width: size, height: size, fit: 'inside', withoutEnlargement: true })
-      .webp({ quality, effort: 6, smartSubsample: true }).toBuffer();
-    if (output.length <= 100 * 1024) return output;
+async function saveImage(file, uploadType) {
+  if (file.size > MAX_UPLOAD_BYTES) {
+    throw Object.assign(new Error('Maximum upload size is 1 MB per image.'), { statusCode: 413 });
   }
-  return output;
-};
-const uploadBufferToCloudinary = async (file, uploadType = '') => {
-  const db = getDB(); const settings = await db.collection('siteSettings').findOne({}) || {}; const integration = integrationSettingsOf(settings).cloudinary;
-  const cloudName = integration.cloudName || process.env.CLOUDINARY_CLOUD_NAME || 'demo';
-  const apiKey = integration.apiKey || process.env.CLOUDINARY_API_KEY || 'demo';
-  const apiSecret = integration.apiSecret ? decryptEmailSecret(integration.apiSecret) : (process.env.CLOUDINARY_API_SECRET || 'demo');
-  cloudinary.config({ cloud_name: cloudName, api_key: apiKey, api_secret: apiSecret });
-  if (!integration.enabled || !hasCloudinaryConfig({ cloudName, apiKey, apiSecret })) {
-    const extension = { 'image/jpeg': '.jpg', 'image/png': '.png', 'image/webp': '.webp', 'image/gif': '.gif' }[file.mimetype];
-    if (!extension) throw new Error('Upload a JPG, PNG, WebP, or GIF image.');
-    const filename = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}${extension}`;
-    return new Promise((resolve, reject) => fs.writeFile(path.join(localUploadDir, filename), file.buffer, error => error ? reject(error) : resolve({ secure_url: `/uploads/${filename}`, public_id: filename })));
-  }
-  const optimizedBuffer = await optimizeCloudinaryImage(file, { isBanner: uploadType === 'banner' });
-  const options = { folder: integration.folder || 'softy-ecommerce', resource_type: 'image', format: 'webp' };
-  const uploadPreset = integration.uploadPreset || process.env.CLOUDINARY_UPLOAD_PRESET || process.env.CLOUDINARY_PRESET || process.env.UPLOAD_PRESET;
-  if (uploadPreset) options.upload_preset = uploadPreset;
-  return new Promise((resolve, reject) => {
-    const stream = cloudinary.uploader.upload_stream(options, (error, result) => error ? reject(error) : resolve(result));
-    stream.end(optimizedBuffer);
-  });
-};
-const sendUploadError = (res, err) => {
-  const status = err.http_code || err.statusCode || 500;
-  const message = err.message || 'Image upload failed';
-  console.error('Cloudinary upload failed:', message);
+  const data = await encodeImage(file.buffer, uploadType === 'banner');
+  const id = await storeMedia(getDB(), data, 'site');
+  return { url: mediaUrl(id), publicId: id };
+}
+
+function sendUploadError(res, error) {
+  const status = error.statusCode || 500;
+  if (status >= 500) console.error('Image request failed:', error);
+  const message = status >= 500 ? 'Image request failed.' : error.message;
   res.status(status).json({ error: message, message });
-};
+}
 const normalizeOrder = (order) => order ? ({
   ...order,
   orderNumber: order.orderNumber || order.orderId,
@@ -1399,11 +1357,14 @@ app.delete('/api/admin/users/:id', adminAuth, async (req, res) => {
 });
 
 // ============ FILE UPLOAD ============
+app.get('/api/media/:id', async (req, res) => {
+  try { await serveMedia(req, res, getDB()); }
+  catch (error) { sendUploadError(res, error); }
+});
 app.post('/api/upload', adminAuth, singleUpload, async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: 'No file', message: 'No file' });
-    const result = await uploadBufferToCloudinary(req.file, req.body?.uploadType);
-    res.json({ url: result.secure_url, publicId: result.public_id });
+    res.json(await saveImage(req.file, req.body?.uploadType));
   } catch (err) { sendUploadError(res, err); }
 });
 
@@ -1412,8 +1373,7 @@ app.post('/api/upload/multiple', adminAuth, multipleUpload, async (req, res) => 
     if (!req.files || !req.files.length) return res.status(400).json({ error: 'No files', message: 'No files' });
     const urls = [];
     for (const file of req.files) {
-      const result = await uploadBufferToCloudinary(file);
-      urls.push({ url: result.secure_url, publicId: result.public_id });
+      urls.push(await saveImage(file, req.body?.uploadType));
     }
     res.json({ urls });
   } catch (err) { sendUploadError(res, err); }
