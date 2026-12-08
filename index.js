@@ -476,25 +476,63 @@ app.get('/api/products/:id/reviews', async (req, res) => {
   } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-app.post('/api/products/:id/reviews', async (req, res) => {
+async function submitProductReview(req, res) {
+  const authorization = req.get('authorization') || '';
+  const token = authorization.match(/^Bearer (\S+)$/i)?.[1];
+  if (!token) return res.status(401).json({ error: 'Sign in to write a review.' });
+
+  let customer;
   try {
-    const token = req.headers.authorization?.replace('Bearer ', '');
-    if (!token) return res.status(401).json({ error: 'Login required' });
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const db = getDB();
-    let productId = req.params.id;
-    if (!ObjectId.isValid(productId)) {
-      const product = await db.collection('products').findOne({ slug: productId });
-      if (!product) return res.status(404).json({ error: 'Product not found' });
-      productId = product._id.toString();
+    customer = jwt.verify(token, process.env.JWT_SECRET);
+  } catch {
+    return res.status(401).json({ error: 'Your session has expired. Please sign in again.' });
+  }
+  if (customer.role !== 'user' || !ObjectId.isValid(customer.id)) {
+    return res.status(401).json({ error: 'Sign in with a customer account to write a review.' });
+  }
+
+  try {
+    const { product: bodyProduct, rating, comment = '' } = req.body || {};
+    const productId = req.params.id ?? bodyProduct;
+    if (typeof productId !== 'string' || !productId.trim()) {
+      return res.status(400).json({ error: 'Product required.' });
     }
-    const { rating, comment } = req.body;
-    if (!rating) return res.status(400).json({ error: 'Rating required' });
-    const review = { product: productId, user: decoded.id, rating: Number(rating), comment: comment || '', isApproved: false, createdAt: new Date() };
+    const score = typeof rating === 'number' || typeof rating === 'string' ? Number(rating) : NaN;
+    if (!Number.isInteger(score) || score < 1 || score > 5) {
+      return res.status(400).json({ error: 'Choose a rating from 1 to 5 stars.' });
+    }
+    if (typeof comment !== 'string') {
+      return res.status(400).json({ error: 'Enter the review comment as text.' });
+    }
+
+    const db = getDB();
+    const user = await db.collection('users').findOne({ _id: ObjectId.createFromHexString(customer.id) }, { projection: { _id: 1 } });
+    if (!user) {
+      return res.status(401).json({ error: 'Sign in with an active customer account to write a review.' });
+    }
+    const productFilter = ObjectId.isValid(productId)
+      ? { _id: ObjectId.createFromHexString(productId) }
+      : { slug: productId };
+    const product = await db.collection('products').findOne(productFilter, { projection: { _id: 1 } });
+    if (!product) return res.status(404).json({ error: 'Product not found.' });
+
+    const review = {
+      product: product._id.toString(),
+      user: user._id.toString(),
+      rating: score,
+      comment: comment.trim(),
+      isApproved: false,
+      createdAt: new Date(),
+    };
     const result = await db.collection('reviews').insertOne(review);
     res.json({ review: { ...review, _id: result.insertedId } });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
+  } catch (err) {
+    console.error('Failed to save product review:', err);
+    res.status(500).json({ error: 'Could not save your review. Please try again.' });
+  }
+}
+
+app.post('/api/products/:id/reviews', submitProductReview);
 
 // Admin Products
 app.get('/api/admin/products', adminAuth, async (req, res) => {
@@ -1225,19 +1263,7 @@ app.get('/api/reviews', async (req, res) => {
   try { const db = getDB(); const filter = { isApproved: true }; if (req.query.product) filter.product = req.query.product; const reviews = await db.collection('reviews').find(filter).sort({ createdAt: -1 }).toArray(); res.json({ reviews }); } catch (err) { res.status(500).json({ error: err.message }); }
 });
 
-app.post('/api/reviews', async (req, res) => {
-  try {
-    const token = req.headers.authorization?.replace('Bearer ', '');
-    if (!token) return res.status(401).json({ error: 'Login required' });
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    const db = getDB();
-    const { product, rating, comment } = req.body;
-    if (!product || !rating) return res.status(400).json({ error: 'Product and rating required' });
-    const review = { product, user: decoded.id, rating: Number(rating), comment: comment || '', isApproved: false, createdAt: new Date() };
-    const result = await db.collection('reviews').insertOne(review);
-    res.json({ review: { ...review, _id: result.insertedId } });
-  } catch (err) { res.status(500).json({ error: err.message }); }
-});
+app.post('/api/reviews', submitProductReview);
 
 app.get('/api/admin/reviews', adminAuth, async (req, res) => {
   try { const db = getDB(); const reviews = await db.collection('reviews').find({}).sort({ createdAt: -1 }).toArray(); res.json({ reviews }); } catch (err) { res.status(500).json({ error: err.message }); }
