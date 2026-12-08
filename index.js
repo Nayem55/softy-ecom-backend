@@ -1270,7 +1270,28 @@ app.get('/api/reviews', async (req, res) => {
 app.post('/api/reviews', submitProductReview);
 
 app.get('/api/admin/reviews', adminAuth, async (req, res) => {
-  try { const db = getDB(); const reviews = await db.collection('reviews').find({}).sort({ createdAt: -1 }).toArray(); res.json({ reviews }); } catch (err) { res.status(500).json({ error: err.message }); }
+  try {
+    const db = getDB();
+    const reviews = await db.collection('reviews').find({}).sort({ createdAt: -1 }).toArray();
+    const references = [...new Set(reviews.flatMap(({ product }) =>
+      typeof product === 'string' || product instanceof ObjectId ? [String(product)] : []
+    ))];
+    const productIds = references.filter(ObjectId.isValid).map(id => ObjectId.createFromHexString(id));
+    const products = references.length ? await db.collection('products').find(
+      { $or: [{ _id: { $in: productIds } }, { slug: { $in: references } }] },
+      { projection: { name: 1, slug: 1 } }
+    ).toArray() : [];
+    const namesById = new Map(products.map(product => [String(product._id), product.name]));
+    const namesBySlug = new Map(products.map(product => [product.slug, product.name]));
+
+    res.json({ reviews: reviews.map(review => {
+      const reference = String(review.product);
+      const productName = namesById.get(reference.toLowerCase()) ?? namesBySlug.get(reference) ?? review.product?.name ?? null;
+      return { ...review, productName };
+    }) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.put('/api/admin/reviews/:id/approve', adminAuth, async (req, res) => {
