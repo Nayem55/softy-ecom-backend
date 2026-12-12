@@ -1022,6 +1022,7 @@ async function saveAdminSettings(req, res) {
       update = { ...req.body, bannerSlider: bannerSliderSettingsOf(req.body.bannerSlider, existing), integrations: normalizeIntegrationSettings(req.body.integrations, existing), emailSettings: normalizeEmailSettings(req.body.emailSettings, existing) };
       delete update._id;
       delete update.createdAt;
+      delete update.homeSections;
       update.updatedAt = new Date();
     }
     await db.collection('siteSettings').updateOne({}, { $set: update }, { upsert: true });
@@ -1032,6 +1033,23 @@ async function saveAdminSettings(req, res) {
 }
 app.put('/api/admin/settings', adminAuth, saveAdminSettings);
 app.put('/api/settings', adminAuth, saveAdminSettings);
+app.put('/api/admin/settings/home-sections', adminAuth, async (req, res) => {
+  const keys = ['hero', 'trust', 'shopByNeed', 'featured', 'trending', 'bestSellers', 'newArrivals', 'promo'];
+  const changes = Object.entries(req.body || {});
+  if (!changes.length || changes.some(([key, enabled]) => !keys.includes(key) || typeof enabled !== 'boolean')) {
+    return res.status(400).json({ error: 'Choose a valid visibility setting for each homepage section.' });
+  }
+
+  try {
+    const settings = await getDB().collection('siteSettings').findOneAndUpdate({}, {
+      $set: { ...Object.fromEntries(changes.map(([key, enabled]) => [`homeSections.${key}`, enabled])), updatedAt: new Date() },
+    }, { upsert: true, returnDocument: 'after' });
+    res.json({ homeSections: settings.homeSections });
+  } catch (err) {
+    console.error('Could not save homepage sections:', err);
+    res.status(500).json({ error: 'Could not save homepage sections.' });
+  }
+});
 
 // ============ ORDER ROUTES ============
 app.post('/api/orders', async (req, res) => {
