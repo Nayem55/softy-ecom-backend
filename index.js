@@ -1035,16 +1035,27 @@ app.put('/api/admin/settings', adminAuth, saveAdminSettings);
 app.put('/api/settings', adminAuth, saveAdminSettings);
 app.put('/api/admin/settings/home-sections', adminAuth, async (req, res) => {
   const keys = ['hero', 'trust', 'shopByNeed', 'featured', 'trending', 'bestSellers', 'newArrivals', 'promo'];
-  const changes = Object.entries(req.body || {});
-  if (!changes.length || changes.some(([key, enabled]) => !keys.includes(key) || typeof enabled !== 'boolean')) {
+  const { promoImage, ...visibility } = req.body || {};
+  const changes = Object.entries(visibility);
+  if ((!changes.length && promoImage === undefined) || changes.some(([key, enabled]) => !keys.includes(key) || typeof enabled !== 'boolean')) {
     return res.status(400).json({ error: 'Choose a valid visibility setting for each homepage section.' });
+  }
+  const fields = Object.fromEntries(changes.map(([key, enabled]) => [`homeSections.${key}`, enabled]));
+  if (promoImage !== undefined) {
+    const image = typeof promoImage === 'string' ? promoImage.trim() : null;
+    const relativeImage = image && /^\/(?!\/)[^\\\s]+$/.test(image);
+    const externalImage = image && /^https?:\/\//i.test(image) && URL.canParse(image);
+    if (image === null || image.length > 2048 || (image && !relativeImage && !externalImage)) {
+      return res.status(400).json({ error: 'Enter a valid promotion image URL.' });
+    }
+    fields['promo.image'] = image;
   }
 
   try {
     const settings = await getDB().collection('siteSettings').findOneAndUpdate({}, {
-      $set: { ...Object.fromEntries(changes.map(([key, enabled]) => [`homeSections.${key}`, enabled])), updatedAt: new Date() },
+      $set: { ...fields, updatedAt: new Date() },
     }, { upsert: true, returnDocument: 'after' });
-    res.json({ homeSections: settings.homeSections });
+    res.json({ homeSections: settings.homeSections, promo: settings.promo });
   } catch (err) {
     console.error('Could not save homepage sections:', err);
     res.status(500).json({ error: 'Could not save homepage sections.' });
