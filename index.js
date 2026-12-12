@@ -269,7 +269,7 @@ async function seedSettings() {
     const updates = { updatedAt: new Date() };
     if (['/brand/softyy-logo.png', '/brand/softy-ecom-logo.png'].includes(ex.logo)) updates.logo = '/brand/softy-ecom-logo-v2.png';
     if (!ex.homeHero?.image) updates.homeHero = DEFAULT_HOME_HERO;
-    if (!ex.promo?.image) updates.promo = DEFAULT_PROMO;
+    if (!ex.promo) updates.promo = DEFAULT_PROMO;
     await db.collection('siteSettings').updateOne(
       { _id: ex._id },
       { $set: updates }
@@ -1035,9 +1035,9 @@ app.put('/api/admin/settings', adminAuth, saveAdminSettings);
 app.put('/api/settings', adminAuth, saveAdminSettings);
 app.put('/api/admin/settings/home-sections', adminAuth, async (req, res) => {
   const keys = ['hero', 'trust', 'shopByNeed', 'featured', 'trending', 'bestSellers', 'newArrivals', 'promo'];
-  const { promoImage, ...visibility } = req.body || {};
+  const { promoImage, promoContent, ...visibility } = req.body || {};
   const changes = Object.entries(visibility);
-  if ((!changes.length && promoImage === undefined) || changes.some(([key, enabled]) => !keys.includes(key) || typeof enabled !== 'boolean')) {
+  if ((!changes.length && promoImage === undefined && promoContent === undefined) || changes.some(([key, enabled]) => !keys.includes(key) || typeof enabled !== 'boolean')) {
     return res.status(400).json({ error: 'Choose a valid visibility setting for each homepage section.' });
   }
   const fields = Object.fromEntries(changes.map(([key, enabled]) => [`homeSections.${key}`, enabled]));
@@ -1049,6 +1049,22 @@ app.put('/api/admin/settings/home-sections', adminAuth, async (req, res) => {
       return res.status(400).json({ error: 'Enter a valid promotion image URL.' });
     }
     fields['promo.image'] = image;
+  }
+  if (promoContent !== undefined) {
+    const limits = { eyebrow: 80, title: 120, description: 400, buttonText: 60, buttonLink: 2048, imageAlt: 160 };
+    if (!promoContent || typeof promoContent !== 'object' || Array.isArray(promoContent) || !Object.keys(promoContent).length) {
+      return res.status(400).json({ error: 'Enter valid promotion content.' });
+    }
+    for (const [key, value] of Object.entries(promoContent)) {
+      if (!Object.hasOwn(limits, key) || typeof value !== 'string' || value.trim().length > limits[key]) {
+        return res.status(400).json({ error: 'Check the promotion text and field lengths.' });
+      }
+      const text = value.trim();
+      if (key === 'buttonLink' && text && !(/^\/(?!\/)[^\\\s]*$/.test(text) || (/^https?:\/\//i.test(text) && URL.canParse(text)))) {
+        return res.status(400).json({ error: 'Enter a valid shop path or a full HTTP or HTTPS button link.' });
+      }
+      fields[`promo.${key}`] = text;
+    }
   }
 
   try {
