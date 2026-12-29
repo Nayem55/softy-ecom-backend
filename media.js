@@ -16,8 +16,13 @@ async function encodeImage(bytes, banner = false) {
     if (!IMAGE_FORMATS.has(format) || pages > 1) {
       throw imageError('Upload a static JPEG, PNG, or WebP image.');
     }
-    const targetBytes = (banner ? 250 : 120) * 1024;
-    const maxSide = banner ? 1920 : 1280;
+    if (banner) {
+      return await image.rotate()
+        .resize({ width: 3840, height: 3840, fit: 'inside', withoutEnlargement: true })
+        .webp({ quality: 94, smartSubsample: true, effort: 4 }).toBuffer();
+    }
+    const targetBytes = 120 * 1024;
+    const maxSide = 1280;
     for (const [scale, quality] of [[1, 78], [1, 66], [0.8, 62], [0.6, 55], [0.4, 48], [0.25, 42]]) {
       const side = Math.round(maxSide * scale);
       const data = await image.clone().rotate()

@@ -44,14 +44,17 @@ const localUploadDir = path.join(__dirname, 'public', 'uploads');
 fs.mkdirSync(localUploadDir, { recursive: true });
 app.use('/uploads', express.static(localUploadDir, { maxAge: '7d', fallthrough: false }));
 
+const MAX_SINGLE_BYTES = 12 * MAX_UPLOAD_BYTES;
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_UPLOAD_BYTES + 1, fields: 8 } });
-const parseUpload = middleware => (req, res, next) => middleware(req, res, err => {
+const parseUpload = (middleware, limit = MAX_UPLOAD_BYTES) => (req, res, next) => middleware(req, res, err => {
   if (!err) return next();
   const oversized = err.code === 'LIMIT_FILE_SIZE';
-  const message = oversized ? 'Maximum upload size is 1 MB per image.' : err.message;
+  const message = oversized ?  `Maximum upload size is ${limit / MAX_UPLOAD_BYTES} MB per image.` : err.message;
   res.status(oversized ? 413 : 400).json({ error: message, message });
 });
-const singleUpload = parseUpload(upload.single('file'));
+const singleUpload = parseUpload(multer({
+  storage: multer.memoryStorage(), limits: { fileSize: MAX_SINGLE_BYTES + 1, fields: 8 },
+}).single('file'), MAX_SINGLE_BYTES);
 const multipleUpload = parseUpload(upload.array('files', 10));
 
 const slugify = (t) => t.toString().toLowerCase().replace(/\s+/g,'-').replace(/[^\w\-]+/g,'').replace(/\-\-+/g,'-').replace(/^-+/,'').replace(/-+$/,'');
@@ -199,7 +202,7 @@ const calculateDeliveryCharge = (subtotal, district, settings = {}) => {
     : Number(shipping.outsideDhakaCharge || 0);
 };
 async function saveImage(file, uploadType) {
-  if (file.size > MAX_UPLOAD_BYTES) {
+  if (uploadType !== 'banner' && file.size > MAX_UPLOAD_BYTES) {
     throw Object.assign(new Error('Maximum upload size is 1 MB per image.'), { statusCode: 413 });
   }
   const data = await encodeImage(file.buffer, uploadType === 'banner');
