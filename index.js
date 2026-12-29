@@ -11,7 +11,7 @@ const multer = require('multer');
 const crypto = require('crypto');
 const fs = require('node:fs');
 const path = require('node:path');
-const { MAX_UPLOAD_BYTES, encodeImage, mediaUrl, storeMedia, serveMedia } = require('./media');
+const { MAX_UPLOAD_BYTES, encodeImage, brandingType, mediaUrl, storeMedia, serveMedia } = require('./media');
 
 const app = express();
 const allowedOrigins = [
@@ -202,6 +202,11 @@ const calculateDeliveryCharge = (subtotal, district, settings = {}) => {
     : Number(shipping.outsideDhakaCharge || 0);
 };
 async function saveImage(file, uploadType) {
+  if (uploadType === 'logo' || uploadType === 'favicon') {
+    const type = await brandingType(file.buffer);
+    const id = await storeMedia(getDB(), file.buffer, 'branding', type);
+    return { url: mediaUrl(id), publicId: id };
+  }
   if (uploadType !== 'banner' && file.size > MAX_UPLOAD_BYTES) {
     throw Object.assign(new Error('Maximum upload size is 1 MB per image.'), { statusCode: 413 });
   }

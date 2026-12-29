@@ -46,12 +46,33 @@ function mediaUrl(id) {
   return new URL('/api/media/' + id, origin).href;
 }
 
-async function storeMedia(db, data, scope) {
+async function brandingType(bytes) {
+  // Inspect the actual file without decoding it into a new output format.
+  if (bytes.length >= 22 && bytes.readUInt32LE(0) === 65536) {
+    const count = bytes.readUInt16LE(4);
+    const end = 6 + count * 16;
+    if (count && end <= bytes.length) {
+      for (let i = 6; i < end; i += 16) {
+        const offset = bytes.readUInt32LE(i + 12);
+        const size = bytes.readUInt32LE(i + 8);
+        if (!size || offset < end || offset + size > bytes.length) throw imageError('Invalid ICO file.');
+      }
+      return 'image/x-icon';
+    }
+  }
+  const metadata = await sharp(bytes, { limitInputPixels: 40_000_000 }).metadata().catch(() => null);
+  if (!metadata || !['png', 'jpeg', 'webp', 'gif', 'avif'].includes(metadata.format)) {
+    throw imageError('Choose a PNG, JPEG, WebP, GIF or ICO file.');
+  }
+  return 'image/' + metadata.format;
+}
+
+async function storeMedia(db, data, scope, contentType = 'image/webp') {
   const id = mediaId(data, scope);
   const images = db.collection('mediaImages');
   try {
     await images.updateOne({ _id: id }, {
-      $setOnInsert: { data, scope, url: mediaUrl(id), bytes: data.length, createdAt: new Date() },
+      $setOnInsert: { data, scope, contentType, url: mediaUrl(id), bytes: data.length, createdAt: new Date() },
     }, { upsert: true });
   } catch (error) {
     if (error.code !== 11000) throw error;
@@ -66,7 +87,7 @@ async function serveMedia(req, res, db) {
   if (!image) return res.sendStatus(404);
   res.set('Cache-Control', 'public, max-age=31536000, immutable');
   res.set('X-Content-Type-Options', 'nosniff');
-  res.type('image/webp').send(Buffer.from(image.data.value(true)));
+  res.type(image.contentType || 'image/webp').send(Buffer.from(image.data.value(true)));
 }
 
-module.exports = { serveMedia, MAX_UPLOAD_BYTES, MEDIA_ID, encodeImage, imageError, mediaId, mediaUrl, storeMedia };
+module.exports = { brandingType, serveMedia, MAX_UPLOAD_BYTES, MEDIA_ID, encodeImage, imageError, mediaId, mediaUrl, storeMedia };
