@@ -440,7 +440,7 @@ app.get('/api/products', async (req, res) => {
     else if (sort === '-createdAt') sortObj = { createdAt: -1 };
     else if (sort === 'createdAt') sortObj = { createdAt: 1 };
     const skip = (Number(page) - 1) * Number(limit);
-    const products = await db.collection('products').find(filter).sort(sortObj).skip(skip).limit(Number(limit)).toArray();
+    const products = await db.collection('products').find(filter).sort({ ...sortObj, _id: -1 }).skip(skip).limit(Number(limit)).toArray();
     const total = await db.collection('products').countDocuments(filter);
     const pages = Math.max(1, Math.ceil(total / Number(limit)));
     res.json({ products, total, totalProducts: total, page: Number(page), pages, totalPages: pages });
@@ -550,7 +550,7 @@ app.post('/api/products/:id/reviews', submitProductReview);
 app.get('/api/admin/products', adminAuth, async (req, res) => {
   try {
     const db = getDB();
-    const { page = 1, limit = 50, search, q, category, isActive } = req.query;
+    const { page = 1, limit = 20, search, q, category, isActive } = req.query;
     const searchTerm = (search || q || '').trim();
     const filter = {};
     if (searchTerm) {
@@ -577,7 +577,7 @@ app.get('/api/admin/products', adminAuth, async (req, res) => {
     if (category) addFilterCondition(filter, taxonomyFilter('category', 'categories', category));
     if (isActive !== undefined) filter.isActive = isActive === 'true';
     const skip = (Number(page) - 1) * Number(limit);
-    const products = await db.collection('products').find(filter).sort({ createdAt: -1 }).skip(skip).limit(Number(limit)).toArray();
+    const products = await db.collection('products').find(filter).sort({ createdAt: -1, _id: -1 }).skip(skip).limit(Number(limit)).toArray();
     const total = await db.collection('products').countDocuments(filter);
     const pages = Math.max(1, Math.ceil(total / Number(limit)));
     res.json({ products, total, totalProducts: total, page: Number(page), pages, totalPages: pages });
